@@ -10,6 +10,7 @@ import { recurringSessions, sessions } from '../src/db/schema/sessions.ts';
 import { stockItems, stockLedger } from '../src/db/schema/stock.ts';
 import { refreshTokens, users } from '../src/db/schema/users.ts';
 import { voucherConfig } from '../src/db/schema/voucher-config.ts';
+import { type ParcelGrid } from '../src/modules/rules/engine.ts';
 import { authHeaders, buildTestApp, devLogin, type TestApp } from './helpers/app.ts';
 import {
   BASELINE_FORM_ID,
@@ -20,7 +21,9 @@ import {
 } from './helpers/referral-fixtures.ts';
 import {
   generatePickList,
+  gridOf,
   reviewEveryParcel,
+  saveGrid,
   setUpPickingWorld,
   type PickingWorld,
 } from './helpers/picking-fixtures.ts';
@@ -67,6 +70,7 @@ interface ReferralDetailsHouseholdBody {
   readonly answers: Record<string, unknown>;
   readonly formId: string | null;
   readonly voucherInstruction: 'provide_voucher' | 'already_received' | 'refer_to_admin' | null;
+  readonly modelParcelName: string | null;
 }
 
 interface ReferralDetailsResponseBody {
@@ -392,6 +396,88 @@ describe('pickNumber', () => {
   });
 });
 
+/**
+ * Identical lookup to `ModelSummaryHousehold.modelParcelName` — see
+ * `test/model-summary.test.ts`. Settled by Pete, 2026-12-02: the Run Sheet
+ * needs it too, `INITIAL_SPEC1.txt`, `#Model parcels and the household grid`.
+ */
+describe('modelParcelName', () => {
+  it('is null when no grid has been configured yet', async () => {
+    const { testApp, token, world } = await adminWorld();
+    const { id } = await submitReferral(testApp, world, {}, { clientIp: nextClientIp() });
+
+    const details = await readDetails(testApp, token, world.sessionId);
+    expect(
+      details.body.referrals?.find((referral) => referral.referralId === id)?.modelParcelName,
+    ).toBeNull();
+  });
+
+  it('reflects a grid edit on the next read, for a household with or without a parcel yet', async () => {
+    const testApp = buildTestApp({ clock: fixedClock(NOW) });
+    const { accessToken: token } = await devLogin(testApp, { email: 'admin@foodbank.org' });
+    const world: PickingWorld = await setUpPickingWorld(testApp, token);
+    // Household of 1: sum <= 2, so the fixture's grid resolves it to the
+    // small "Single parcel".
+    const { id } = await submitReferral(
+      testApp,
+      world,
+      { refereeSurname: 'Ashworth', adults: 1, children: 0 },
+      { clientIp: nextClientIp() },
+    );
+
+    const before = await readDetails(testApp, token, world.sessionId);
+    expect(
+      before.body.referrals?.find((referral) => referral.referralId === id)?.modelParcelName,
+    ).toBe('Single parcel');
+    // No pick list generated yet — the lookup works before a parcel exists.
+    expect(
+      before.body.referrals?.find((referral) => referral.referralId === id)?.pickNumber,
+    ).toBeNull();
+
+    await generatePickList(testApp, token, world.sessionId);
+
+    const editedGrid: ParcelGrid = { ...gridOf('Single parcel', 'Family parcel') };
+    editedGrid['1-0'] = 'Family parcel';
+    const saveResponse = await saveGrid(testApp, token, editedGrid);
+    expect(saveResponse.status).toBe(200);
+
+    const after = await readDetails(testApp, token, world.sessionId);
+    expect(
+      after.body.referrals?.find((referral) => referral.referralId === id)?.modelParcelName,
+    ).toBe('Family parcel');
+  });
+
+  it('is null when the current grid has no entry for a household size, and leaks no grid or model-parcel contents', async () => {
+    const testApp = buildTestApp({ clock: fixedClock(NOW) });
+    const { accessToken: token } = await devLogin(testApp, { email: 'admin@foodbank.org' });
+    const world: PickingWorld = await setUpPickingWorld(testApp, token);
+    await submitReferral(
+      testApp,
+      world,
+      { refereeSurname: 'Nocell', adults: 3, children: 3 },
+      { clientIp: nextClientIp() },
+    );
+
+    const incompleteGrid: ParcelGrid = { ...gridOf('Single parcel', 'Family parcel') };
+    delete incompleteGrid['3-3'];
+    const saveResponse = await saveGrid(testApp, token, incompleteGrid);
+    expect(saveResponse.status).toBe(200);
+
+    const details = await readDetails(testApp, token, world.sessionId);
+    const household = details.body.referrals?.find(
+      (referral) => referral.refereeSurname === 'Nocell',
+    );
+    expect(household?.modelParcelName).toBeNull();
+
+    const text = JSON.stringify(details.body);
+    expect(text).not.toContain('Single parcel');
+    expect(text).not.toContain('Family parcel');
+    expect(text).not.toContain(world.stockItems.Beans);
+    expect(text).not.toContain('quantity');
+    expect(text).not.toContain('stockItemId');
+  });
+});
+
 describe('picklistAdmin, answers and formId', () => {
   it('gives both a team lead and an admin the current picklistAdmin', async () => {
     const { testApp, token, world } = await adminWorld();
@@ -548,6 +634,7 @@ describe('the response allowlist', () => {
     expect(text).toContain('"formId"');
     expect(text).toContain('Allergic to shellfish specifically');
     expect(text).toContain(BASELINE_FORM_ID);
+    expect(text).toContain('modelParcelName');
 
     // Absent on purpose.
     for (const shouldNotLeak of [

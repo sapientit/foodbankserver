@@ -141,12 +141,17 @@ export function referralRoutes(): Hono<AppEnv> {
    * leaves them off.
    */
   routes.get('/sessions/:sessionId/referral-details', ...readers, async (c) => {
-    const { session, referrals, pickNumberByReferral, voucher } = await serviceFor(
-      c,
-    ).referralDetails(c.req.param('sessionId'), actorOf(c));
+    const { session, referrals, pickNumberByReferral, voucher, modelParcelNameByReferral } =
+      await serviceFor(c).referralDetails(c.req.param('sessionId'), actorOf(c));
 
     return c.json<ReferralDetailsResponse>(
-      toReferralDetailsResponse(session, referrals, pickNumberByReferral, voucher),
+      toReferralDetailsResponse(
+        session,
+        referrals,
+        pickNumberByReferral,
+        voucher,
+        modelParcelNameByReferral,
+      ),
     );
   });
 

@@ -690,11 +690,13 @@ export function toReferralSearchResponse(result: {
  * reason, no date of birth, no review comment, no referrer email. It exists so
  * the team can ring a household, not so they can read the referral.
  *
- * `picklistAdmin`, `answers`, `formId` and `voucherInstruction` are there
- * because the Run Sheet shows the administrators' line for the picker, the
- * form's answers whole and what to do about a voucher, for **every**
- * household — including one not yet picked for, which has no parcel to read
- * them from. All are read or derived afresh on every read, never copied.
+ * `picklistAdmin`, `answers`, `formId`, `voucherInstruction` and
+ * `modelParcelName` are there because the Run Sheet shows the administrators'
+ * line for the picker, the form's answers whole, what to do about a voucher
+ * and which model parcel the current household grid gives the household, for
+ * **every** household — including one not yet picked for, which has no
+ * parcel to read them from. All are read or derived afresh on every read,
+ * never copied.
  *
  * **No `firstTimeMarker`.** Settled by Pete on 2026-11-25: no longer needed
  * on the Run Sheet. It stays on the Client List and the listener sheet,
@@ -750,12 +752,20 @@ export interface ReferralDetailsHousehold {
   readonly formId: string | null;
   /** Identical to `Parcel.voucherInstruction`; see `derivations.ts#voucherInstructionFor`. */
   readonly voucherInstruction: VoucherInstruction | null;
+  /**
+   * The name the **current** household grid gives a household of this size —
+   * identical to `ModelSummaryHousehold.modelParcelName`, looked up fresh on
+   * every read and never stored. `null` when the current grid has no entry
+   * for it.
+   */
+  readonly modelParcelName: string | null;
 }
 
 export function toReferralDetailsHousehold(
   referral: Referral,
   pickNumber: number | null,
   voucher: ListenerSheetVoucherContext,
+  modelParcelName: string | null,
 ): ReferralDetailsHousehold {
   return {
     referralId: referral.id,
@@ -775,6 +785,7 @@ export function toReferralDetailsHousehold(
       status: referral.firstTimeReviewStatus,
       previousSessionDate: referral.firstTimeReviewDate,
     }),
+    modelParcelName,
   };
 }
 
@@ -797,6 +808,7 @@ export function toReferralDetailsResponse(
   referrals: readonly Referral[],
   pickNumberByReferral: ReadonlyMap<string, number>,
   voucher: ListenerSheetVoucherContext,
+  modelParcelNameByReferral: ReadonlyMap<string, string | null>,
 ): ReferralDetailsResponse {
   return {
     sessionId: session.id,
@@ -804,7 +816,12 @@ export function toReferralDetailsResponse(
     startTime: session.startTime,
     location: session.location,
     referrals: referrals.map((referral) =>
-      toReferralDetailsHousehold(referral, pickNumberByReferral.get(referral.id) ?? null, voucher),
+      toReferralDetailsHousehold(
+        referral,
+        pickNumberByReferral.get(referral.id) ?? null,
+        voucher,
+        modelParcelNameByReferral.get(referral.id) ?? null,
+      ),
     ),
   };
 }

@@ -452,6 +452,11 @@ export function createReferralsService(deps: ReferralsServiceDeps) {
    *
    * The voucher-config row is read for the same reason `listenerSheet` reads
    * it: each household's `voucherInstruction` is derived fresh, never stored.
+   *
+   * The household grid is read for the same reason `modelSummary` reads it:
+   * `modelParcelName` is the current grid's answer, looked up afresh on every
+   * read and never stored — see `INITIAL_SPEC1.txt`,
+   * `#Model parcels and the household grid`.
    */
   async function referralDetails(
     sessionId: string,
@@ -461,9 +466,14 @@ export function createReferralsService(deps: ReferralsServiceDeps) {
     referrals: Referral[];
     pickNumberByReferral: Map<string, number>;
     voucher: ListenerSheetVoucherContext;
+    modelParcelNameByReferral: Map<string, string | null>;
   }> {
-    const [{ session, referrals: holdingAPlace, pickNumberByReferral }, voucherRow] =
-      await Promise.all([householdsOnSession(sessionId, actor), voucherConfig.find()]);
+    const [{ session, referrals: holdingAPlace, pickNumberByReferral }, voucherRow, grid] =
+      await Promise.all([
+        householdsOnSession(sessionId, actor),
+        voucherConfig.find(),
+        householdGrid.getGrid(),
+      ]);
 
     const voucher: ListenerSheetVoucherContext = {
       sessionDate: session.sessionDate,
@@ -473,7 +483,20 @@ export function createReferralsService(deps: ReferralsServiceDeps) {
           : { startDate: voucherRow.startDate, endDate: voucherRow.endDate },
     };
 
-    return { session, referrals: holdingAPlace, pickNumberByReferral, voucher };
+    const modelParcelNameByReferral = new Map(
+      holdingAPlace.map((referral) => [
+        referral.id,
+        modelParcelNameFor(grid, { adults: referral.adults, children: referral.children }) ?? null,
+      ]),
+    );
+
+    return {
+      session,
+      referrals: holdingAPlace,
+      pickNumberByReferral,
+      voucher,
+      modelParcelNameByReferral,
+    };
   }
 
   /**

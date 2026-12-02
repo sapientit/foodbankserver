@@ -2228,7 +2228,8 @@ GET /api/v1/sessions/{sessionId}/referral-details
                          refereeAddress, refereePostcode, refereePhone,
                          referrerName, referrerOrganisation,
                          referrerPhone, pickNumber, picklistAdmin,
-                         answers, formId, voucherInstruction } ] }
+                         answers, formId, voucherInstruction,
+                         modelParcelName } ] }
 ```
 
 Admin **and team lead**, for the _Run Sheet_ screen. **You own the print
@@ -2252,6 +2253,11 @@ are ringing, or give a picker the household's number over the same call.
 - `answers` and `formId` — the referrer's dynamic answers, whole, and the
   release they were given to, exactly as on the listener sheet. The server
   does not read or filter them; take from them whatever the screen needs.
+- `modelParcelName` — the name the **current** household grid gives a
+  household of this size, the same lookup and the same value as
+  `ModelSummaryHousehold.modelParcelName` (**5q**), worked out fresh on every
+  read and never stored. `null` when the current grid has no entry for that
+  size.
 
 **`firstTimeMarker` is gone — breaking.** Settled by Pete: no longer needed
 on the Run Sheet. It stays on the Client List and the listener sheet, neither
@@ -2311,9 +2317,10 @@ GET /api/v1/sessions/{sessionId}/model-summary
 ```
 
 Admin **and team lead**, for the model-summary screen within running a session.
-It is the **only** grid answer a team lead is given: the grid and model parcels
-stay admin-only (`/rules/...` still answers `403` to a team lead), and the
-server does the lookup so you never need them.
+`modelParcelName` is the **only** grid answer a team lead is given — the same
+value is also on the Run Sheet (**5h**) — and the grid and model parcels
+otherwise stay admin-only (`/rules/...` still answers `403` to a team lead);
+the server does the lookup so you never need them.
 
 - **`modelParcelName` is the _current_ grid's answer, on every request.** It is
   not stored anywhere. After an administrator edits the grid, the next read

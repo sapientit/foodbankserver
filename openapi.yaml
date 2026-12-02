@@ -6866,6 +6866,7 @@ components:
           answers,
           formId,
           voucherInstruction,
+          modelParcelName,
         ]
       properties:
         referralId: { type: string, format: uuid }
@@ -6937,6 +6938,13 @@ components:
             yet. `null` outside the configured voucher range.
             **No `firstTimeMarker` here** — removed from the Run Sheet. It
             stays on the Client List and the listener sheet.
+        modelParcelName:
+          type: [string, 'null']
+          description: >-
+            As `ModelSummaryHousehold.modelParcelName`: the name the
+            **current** household grid gives a household of this size,
+            looked up fresh on every read and never stored. Null when the
+            current grid has no entry for it.
 
     ReferralSearchRequest:
       type: object
