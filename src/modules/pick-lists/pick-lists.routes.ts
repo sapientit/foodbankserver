@@ -62,8 +62,14 @@ export function pickListRoutes(): Hono<AppEnv> {
    *
    * The body is optional and carries what the client's own rules and form
    * definition produced — the preference lines it resolved and the pick-list
-   * information it composed. It POSTs bare when there is neither, which is why
-   * this parses optionally rather than requiring a body.
+   * information it composed. It parses optionally rather than requiring a
+   * body so a session with nothing new to add still works POSTed bare.
+   *
+   * A referral this call could otherwise give a parcel to, but that has no
+   * entry in `preferenceLines`, gets none yet — see `generatePickList`. A
+   * bare POST (or one that simply omits a newly-arrived referral) is no
+   * longer a shortcut for "nobody needs anything": it is read as "not
+   * checked", and that referral is left for the call that does check it.
    */
   routes.post('/sessions/:sessionId/pick-list', ...staff, async (c) => {
     const { preferenceLines, pickListInformation } = await parseOptionalJsonBody(
@@ -82,6 +88,7 @@ export function pickListRoutes(): Hono<AppEnv> {
       preferenceLinesApplied: result.preferenceLinesApplied,
       preferenceLinesDropped: result.preferenceLinesDropped,
       preferenceReferralsIgnored: result.preferenceReferralsIgnored,
+      referralsAwaitingPreferences: result.referralsAwaitingPreferences,
     });
   });
 
@@ -285,6 +292,7 @@ function attendanceFor(c: Context<AppEnv>) {
     db,
     repository: createPickListsRepository(db),
     sessions: createSessionsRepository(db),
+    referrals: createReferralsRepository(db),
     clock: c.get('clock'),
     logger: c.get('logger'),
   });

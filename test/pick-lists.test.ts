@@ -19,6 +19,7 @@ import { createReferralsRepository } from '../src/modules/referrals/referrals.re
 import { authHeaders, buildTestApp, devLogin, type TestApp } from './helpers/app.ts';
 import {
   generatePickList,
+  generatePickListBare,
   gridOf,
   readPickList,
   reviewEveryParcel,
@@ -1065,6 +1066,72 @@ describe('preference lines at generation', () => {
     ]);
   });
 
+  it('does not create a parcel for a referral with no preferenceLines entry at all', async () => {
+    const { testApp, token, world: w } = await world();
+    const known = await submitReferral(testApp, w, { adults: 1, children: 0 });
+    const latecomer = await submitReferral(testApp, w, { adults: 2, children: 1 });
+
+    // The client evaluated preferences for `known` but has not caught up with
+    // `latecomer` yet — exactly the production incident (Q52): a household
+    // referred after the client built its array for everyone else.
+    const result = await generatePickList(testApp, token, w.sessionId, [
+      { referralId: known.id, lines: [] },
+    ]);
+
+    expect(result.status).toBe(200);
+    expect(result.parcelsCreated).toBe(1);
+    expect(result.referralsAwaitingPreferences).toBe(1);
+
+    const { parcels: rows } = await readPickList(testApp, token, result.id);
+    expect(rows.map((row) => row.referralId)).toEqual([known.id]);
+
+    // Picked up whole, not patched, once a later call does include it.
+    const reconciled = await generatePickList(testApp, token, w.sessionId, [
+      { referralId: known.id, lines: [] },
+      { referralId: latecomer.id, lines: [{ stockItemId: w.stockItems.Cereal, quantity: 3 }] },
+    ]);
+    expect(reconciled.parcelsCreated).toBe(1);
+    expect(reconciled.referralsAwaitingPreferences).toBe(0);
+
+    const { parcels: both } = await readPickList(testApp, token, result.id);
+    const late = both.find((row) => row.referralId === latecomer.id);
+    expect(late?.lines).toEqual(
+      expect.arrayContaining([expect.objectContaining({ stockItemId: w.stockItems.Cereal })]),
+    );
+  });
+
+  it('creates a model-only parcel for a referral with an explicit empty preferenceLines entry', async () => {
+    const { testApp, token, world: w } = await world();
+    const referral = await submitReferral(testApp, w, { adults: 1, children: 0 });
+
+    // `lines: []` is "checked, nothing needed" — distinct from being left out
+    // of the array altogether, which withholds the parcel instead.
+    const result = await generatePickList(testApp, token, w.sessionId, [
+      { referralId: referral.id, lines: [] },
+    ]);
+
+    expect(result.status).toBe(200);
+    expect(result.parcelsCreated).toBe(1);
+    expect(result.referralsAwaitingPreferences).toBe(0);
+
+    const { parcels: rows } = await readPickList(testApp, token, result.id);
+    expect(rows[0]?.lines).toEqual([
+      expect.objectContaining({ stockItemId: w.stockItems.Beans, quantity: 2 }),
+    ]);
+  });
+
+  it('a bare POST defers every referral rather than generating from the model alone', async () => {
+    const { testApp, token, world: w } = await world();
+    await submitReferral(testApp, w, { adults: 1, children: 0 });
+
+    const bare = await generatePickListBare(testApp, token, w.sessionId);
+
+    expect(bare.status).toBe(200);
+    expect(bare.parcelsCreated).toBe(0);
+    expect(bare.referralsAwaitingPreferences).toBe(1);
+    expect(await db.select().from(parcels)).toHaveLength(0);
+  });
+
   it('ignores preference lines for a referral that is on the session but cancelled', async () => {
     const { testApp, token, world: w } = await world();
     const referral = await submitReferral(testApp, w, { adults: 1, children: 0 });
@@ -1220,6 +1287,7 @@ describe('preference lines at generation', () => {
     const stuck = await submitReferral(testApp, w, { adults: 2, children: 3 });
 
     const result = await generatePickList(testApp, token, w.sessionId, [
+      { referralId: settled.id, lines: [] },
       {
         referralId: stuck.id,
         lines: [{ stockItemId: w.stockItems.Beans, quantity: NEEDS_ATTENTION_QUANTITY }],

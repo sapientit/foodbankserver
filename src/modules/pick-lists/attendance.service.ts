@@ -4,7 +4,9 @@ import { ConflictError, NotFoundError } from '../../core/errors.ts';
 import type { Logger } from '../../core/log.ts';
 import type { Database } from '../../db/client.ts';
 import type { AttendanceStatus, Parcel } from '../../db/schema/pick-lists.ts';
+import { REFERRAL_STATUSES_HOLDING_A_PLACE } from '../../db/schema/referrals.ts';
 import { isUniqueViolation } from '../../db/unique-violation.ts';
+import type { ReferralsRepository } from '../referrals/referrals.repository.ts';
 import type { SessionsRepository } from '../sessions/sessions.repository.ts';
 import { assertCanSeeSession } from '../sessions/visibility.ts';
 import type { PickListsRepository } from './pick-lists.repository.ts';
@@ -13,6 +15,7 @@ export interface AttendanceDeps {
   readonly db: Database;
   readonly repository: PickListsRepository;
   readonly sessions: SessionsRepository;
+  readonly referrals: ReferralsRepository;
   readonly clock: Clock;
   readonly logger: Logger;
 }
@@ -38,7 +41,7 @@ const PARCEL_GUARD = [
 ] as const;
 
 export function createAttendanceService(deps: AttendanceDeps) {
-  const { db, repository, sessions, clock, logger } = deps;
+  const { db, repository, sessions, referrals, clock, logger } = deps;
 
   /**
    * Records whether a household turned up, moving stock if they did.
@@ -282,6 +285,16 @@ export function createAttendanceService(deps: AttendanceDeps) {
    *
    * Refuses while anyone is still pending, and says who — a session confirmed
    * with people unaccounted for is a session whose stock figures are wrong.
+   *
+   * That now covers two different kinds of "unaccounted for": a parcel still
+   * `pending`, and a referral holding a place that was never given a parcel
+   * at all — which a reconciliation can leave behind on purpose when the
+   * client has not yet supplied its preferences (`generation.service.ts`,
+   * `#A referral with no preference-lines entry gets no parcel yet`). Before
+   * that hold existed, every referral on a pick list always had a parcel, so
+   * only the first kind was possible; checking just `pending` would now let a
+   * household with no parcel at all slip through, which `INITIAL_SPEC1.txt`,
+   * `#Picking list` ("the ones outstanding are named") does not allow.
    */
   async function confirmSession(sessionId: string, actor: Actor) {
     const session = await sessions.findById(sessionId);
@@ -303,9 +316,21 @@ export function createAttendanceService(deps: AttendanceDeps) {
       const parcels = await repository.listParcels(pickList.id);
       const pending = parcels.filter((parcel) => parcel.attendance === 'pending');
 
-      if (pending.length > 0) {
+      const heldAPlace = new Set<string>(REFERRAL_STATUSES_HOLDING_A_PLACE);
+      const sessionReferrals = await referrals.list({ sessionId });
+      const parceledReferralIds = new Set(parcels.map((parcel) => parcel.referralId));
+      const missingParcels = sessionReferrals
+        .filter(
+          (referral) => heldAPlace.has(referral.status) && !parceledReferralIds.has(referral.id),
+        )
+        .map((referral) => referral.id);
+
+      if (pending.length > 0 || missingParcels.length > 0) {
         throw new ConflictError('Some households have not been marked as attended or not', {
-          details: { pendingPickNumbers: pending.map((parcel) => parcel.pickNumber) },
+          details: {
+            pendingPickNumbers: pending.map((parcel) => parcel.pickNumber),
+            missingParcels,
+          },
         });
       }
     }

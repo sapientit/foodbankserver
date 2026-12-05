@@ -120,12 +120,34 @@ export interface PickListInformationInput {
 }
 
 /**
+ * Every referral id on the session, whatever its status — the server itself
+ * decides who is actually owed a parcel, so this does not need to filter.
+ */
+async function everyReferralIdOn(
+  testApp: TestApp,
+  token: string,
+  sessionId: string,
+): Promise<string[]> {
+  const response = await testApp.request(`/api/v1/referrals?sessionId=${sessionId}`, {
+    headers: authHeaders(token),
+  });
+  const { referrals }: { referrals: { id: string }[] } = await response.json();
+  return referrals.map((referral) => referral.id);
+}
+
+/**
  * Generates or reconciles, with or without preference lines and pick-list
  * information.
  *
- * With neither supplied it POSTs **no body at all**, which is what the
- * picking screen does and what keeps the optional-body path covered by every
- * existing caller.
+ * `preferenceLines` left `undefined` is **not** the same as the server's bare
+ * POST any more: the server now holds back a referral's parcel until it has
+ * an entry, `lines: []` included (`generation.service.ts`, `#A referral with
+ * no preference-lines entry gets no parcel yet`). Most callers here only want
+ * "give everyone their model parcel, I am not testing preferences", so
+ * `undefined` backfills `{ referralId, lines: [] }` for every referral the
+ * session already has, which is what a correctly-behaving client does. Pass
+ * an explicit array — `[]` included — to test preference behaviour itself,
+ * including a referral deliberately left out of it.
  */
 export async function generatePickList(
   testApp: TestApp,
@@ -141,19 +163,22 @@ export async function generatePickList(
   preferenceLinesApplied: number;
   preferenceLinesDropped: number;
   preferenceReferralsIgnored: number;
+  referralsAwaitingPreferences: number;
 }> {
-  const hasBody = preferenceLines !== undefined || pickListInformation !== undefined;
+  const resolvedPreferenceLines =
+    preferenceLines ??
+    (await everyReferralIdOn(testApp, token, sessionId)).map((referralId) => ({
+      referralId,
+      lines: [],
+    }));
+
   const response = await testApp.request(`/api/v1/sessions/${sessionId}/pick-list`, {
     method: 'POST',
-    headers: hasBody ? json(token) : authHeaders(token),
-    ...(hasBody
-      ? {
-          body: JSON.stringify({
-            ...(preferenceLines === undefined ? {} : { preferenceLines }),
-            ...(pickListInformation === undefined ? {} : { pickListInformation }),
-          }),
-        }
-      : {}),
+    headers: json(token),
+    body: JSON.stringify({
+      preferenceLines: resolvedPreferenceLines,
+      ...(pickListInformation === undefined ? {} : { pickListInformation }),
+    }),
   });
   const body: {
     id?: string;
@@ -162,6 +187,7 @@ export async function generatePickList(
     preferenceLinesApplied?: number;
     preferenceLinesDropped?: number;
     preferenceReferralsIgnored?: number;
+    referralsAwaitingPreferences?: number;
   } = await response.json();
 
   return {
@@ -172,6 +198,32 @@ export async function generatePickList(
     preferenceLinesApplied: body.preferenceLinesApplied ?? 0,
     preferenceLinesDropped: body.preferenceLinesDropped ?? 0,
     preferenceReferralsIgnored: body.preferenceReferralsIgnored ?? 0,
+    referralsAwaitingPreferences: body.referralsAwaitingPreferences ?? 0,
+  };
+}
+
+/**
+ * Generates or reconciles with **no body at all** — the literal bare POST a
+ * session with nothing new to add still uses. Kept separate from
+ * `generatePickList` now that `undefined` there means "look the referrals up
+ * and send empty entries", not "send no body".
+ */
+export async function generatePickListBare(
+  testApp: TestApp,
+  token: string,
+  sessionId: string,
+): Promise<{ status: number; parcelsCreated: number; referralsAwaitingPreferences: number }> {
+  const response = await testApp.request(`/api/v1/sessions/${sessionId}/pick-list`, {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+  const body: { parcelsCreated?: number; referralsAwaitingPreferences?: number } =
+    await response.json();
+
+  return {
+    status: response.status,
+    parcelsCreated: body.parcelsCreated ?? 0,
+    referralsAwaitingPreferences: body.referralsAwaitingPreferences ?? 0,
   };
 }
 

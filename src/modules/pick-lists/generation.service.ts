@@ -38,6 +38,13 @@ export interface GenerationResult {
   readonly preferenceLinesDropped: number;
   /** Supplied referrals that already had a parcel, or are not owed one. */
   readonly preferenceReferralsIgnored: number;
+  /**
+   * Referrals this call could otherwise have given a parcel to, but the
+   * client sent no preference-lines entry for — not `[]` lines, no entry at
+   * all. Not created. Picked up automatically by a later call that does
+   * include them, the same as a referral still waiting to be reviewed.
+   */
+  readonly referralsAwaitingPreferences: number;
 }
 
 export interface GenerateOptions {
@@ -68,6 +75,7 @@ const NOTHING_GENERATED = {
   preferenceLinesApplied: 0,
   preferenceLinesDropped: 0,
   preferenceReferralsIgnored: 0,
+  referralsAwaitingPreferences: 0,
 } as const;
 
 /**
@@ -96,6 +104,17 @@ const NOTHING_GENERATED = {
  * a model parcel tomorrow and a list generated today is untouched, so a
  * picker's sheet never changes under them. Nothing needs versioning to make
  * that true.
+ *
+ * ## A referral with no preference-lines entry gets no parcel yet
+ *
+ * The same immutability is why a referral is not given a parcel this call
+ * unless `preferenceLines` names it — `lines: []` is a fine answer, a missing
+ * entry is not. Once created, a parcel's preferences are as fixed as its
+ * contents, so creating one before the client has actually checked would bake
+ * the gap in for good. This is a hold, not a refusal: a session is never
+ * failed over it, the referral simply has no parcel yet and the next call
+ * that does include it creates it, the normal shape for every other new
+ * referral a reconciliation picks up. `INITIAL_SPEC1.txt`, `#Picking list`.
  */
 export async function generatePickList(
   deps: GenerationDeps,
@@ -266,12 +285,25 @@ export async function generatePickList(
   const preferencesApplied = new Set<string>();
   let preferenceLinesApplied = 0;
 
+  // A referral the client sent no preferenceLines entry for at all — not
+  // even `lines: []` — has not been checked, and a parcel's preferences, like
+  // its contents, are fixed for good the moment it is created. So this one is
+  // not an "ordinary race" to tolerate the way a cancelled or already-picked
+  // referral is below: it is deferred instead, and picked up whole the first
+  // time a call does include it. `INITIAL_SPEC1.txt`, `#Picking list`.
+  const referralsAwaitingPreferences = new Set<string>();
+
   for (const referral of pickableReferrals) {
     if (coveredReferrals.has(referral.id)) continue;
 
     const resolved = resolveParcel(referral, grid, contentsByName);
     if ('reason' in resolved) {
       unresolvedHouseholdSizes.add(householdSize(referral));
+      continue;
+    }
+
+    if (!preferencesByReferral.has(referral.id)) {
+      referralsAwaitingPreferences.add(referral.id);
       continue;
     }
 
@@ -329,9 +361,10 @@ export async function generatePickList(
   // One native D1 batch: atomic, and json_each keeps it to three statements
   // however many parcels there are.
   if (existingPickList !== undefined && parcelRows.length === 0) {
-    // The ordinary reconciliation: everybody already has a parcel. Preference
-    // lines arrived for households that are already picked, so they are
-    // reported as ignored rather than applied.
+    // The ordinary reconciliation: everybody already has a parcel, or is
+    // still waiting on preferences. Preference lines arrived for households
+    // that are already picked, so they are reported as ignored rather than
+    // applied.
     return {
       pickList: existingPickList,
       parcelsCreated: 0,
@@ -339,6 +372,7 @@ export async function generatePickList(
       preferenceLinesApplied: 0,
       preferenceLinesDropped,
       preferenceReferralsIgnored,
+      referralsAwaitingPreferences: referralsAwaitingPreferences.size,
     };
   }
 
@@ -422,6 +456,7 @@ export async function generatePickList(
     preferenceLinesApplied,
     preferenceLinesDropped,
     preferenceReferralsIgnored,
+    referralsAwaitingPreferences: referralsAwaitingPreferences.size,
   };
 }
 

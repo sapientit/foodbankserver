@@ -42,6 +42,13 @@ export const parcelNotesSchema = z.string().trim().max(PARCEL_NOTES_MAX_LENGTH);
  * level. Two quantities for one item in one request is an ambiguous
  * instruction the server has no basis for resolving, and far more likely a
  * client bug than anyone's intent — the same reading as a stock-take page.
+ *
+ * **A referral with no preferences names itself with an empty `lines` array,
+ * not by being left out of `preferenceLines` altogether.** Those two are not
+ * the same thing: left out means "not checked yet", and a referral the
+ * generator finds no entry for does not get a parcel this call —
+ * `generation.service.ts`, `#A referral with no preference-lines entry gets
+ * no parcel yet`. A household that genuinely needs nothing has to say so.
  */
 export const generatePickListSchema = z.object({
   /**
@@ -73,9 +80,9 @@ export const generatePickListSchema = z.object({
     .array(
       z.object({
         referralId: z.uuid(),
+        /** Empty is how a referral says it was checked and needs nothing. */
         lines: z
           .array(z.object({ stockItemId: z.uuid(), quantity: preferenceQuantitySchema }))
-          .min(1)
           .max(100)
           .refine(
             (lines) => new Set(lines.map((line) => line.stockItemId)).size === lines.length,

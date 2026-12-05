@@ -497,6 +497,56 @@ describe('confirming the session', () => {
     expect(body.error.details.pendingPickNumbers).toEqual([2]);
   });
 
+  it('cannot be closed while a referral holding a place has no parcel at all', async () => {
+    // The exact shape of the production incident: a referral the client's
+    // preferenceLines array left out never gets a parcel, and that must not
+    // be a quiet way past the "everyone marked" guard — a household with no
+    // parcel is the most unmarked a referee can be.
+    const { testApp, token, world: w } = await world();
+    await stockUp(testApp, token, w);
+    const known = await submitReferral(testApp, w, { adults: 1, children: 0 });
+    const latecomer = await submitReferral(testApp, w, { adults: 2, children: 3 });
+
+    const { id } = await generatePickList(testApp, token, w.sessionId, [
+      { referralId: known.id, lines: [] },
+    ]);
+    const { parcels: rows } = await readPickList(testApp, token, id);
+    expect(rows).toHaveLength(1);
+    await markAttendance(testApp, token, rows[0]?.id ?? '', 'attended');
+
+    // Every parcel that exists has an outcome; the gap is a referral with no
+    // parcel, which `pendingPickNumbers` alone cannot see.
+    const response = await testApp.request(`/api/v1/sessions/${w.sessionId}/confirm`, {
+      method: 'POST',
+      headers: authHeaders(token),
+    });
+
+    expect(response.status).toBe(409);
+    const body: {
+      error: { details: { pendingPickNumbers: number[]; missingParcels: string[] } };
+    } = await response.json();
+    expect(body.error.details.pendingPickNumbers).toEqual([]);
+    expect(body.error.details.missingParcels).toEqual([latecomer.id]);
+
+    const [session] = await db.select().from(sessions).where(eq(sessions.id, w.sessionId));
+    expect(session?.status).not.toBe('confirmed');
+
+    // Supplying the missing entry and reconciling clears it.
+    await generatePickList(testApp, token, w.sessionId, [
+      { referralId: known.id, lines: [] },
+      { referralId: latecomer.id, lines: [] },
+    ]);
+    const { parcels: both } = await readPickList(testApp, token, id);
+    const late = both.find((row) => row.referralId === latecomer.id);
+    await markAttendance(testApp, token, late?.id ?? '', 'no_show');
+
+    const confirmed = await testApp.request(`/api/v1/sessions/${w.sessionId}/confirm`, {
+      method: 'POST',
+      headers: authHeaders(token),
+    });
+    expect(confirmed.status).toBe(200);
+  });
+
   it('confirms once everyone has been ticked off', async () => {
     const { testApp, token, world: w, parcelId } = await oneParcel();
     await markAttendance(testApp, token, parcelId, 'attended');

@@ -97,6 +97,15 @@ What stops this being general licence, and what must stay true:
 - A supplied quantity can only ever **raise** the model's, never lower it — except `-1`, which is
   not a quantity but a refusal to guess, and which blocks review until a person settles it.
 - It reaches **only parcels being created**. No client payload can alter a parcel that exists.
+- **A referral with no `preferenceLines` entry at all gets no parcel this call, full stop — not a
+  parcel with no preferences.** Settled 2026-12-04 after a production incident: a household referred
+  after the client had already built the array for everyone else got a parcel with the model's
+  contents and none of its own preferences, and nothing afterwards could fix it, because a parcel's
+  preferences are fixed at creation the same as its contents. This is deliberately **not** another
+  "ordinary race" to tolerate the way cancelled-or-already-picked is above: that referral is held
+  back instead of given a broken parcel, counted in `referralsAwaitingPreferences`, and created
+  whole the first time a call does include it. `lines: []` is the explicit "checked, nothing
+  needed"; omission is "not checked".
 
 **The charity settled this as Option 2 on 2026-08-11** and it is now in `INITIAL_SPEC1.txt`, under
 "Picking list". Do not extend it to another route by analogy: the reasoning is about who evaluates the form's rules, and nothing else in this system is

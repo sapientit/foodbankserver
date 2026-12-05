@@ -154,10 +154,11 @@ beforeEach(async () => {
 describe('the required quantity', () => {
   it('sums quantities for one item across every parcel on the list', async () => {
     const { testApp, token, world: w } = await world();
-    await submitReferral(testApp, w, { adults: 1, children: 0 }); // Single parcel: Beans 2
+    const plain = await submitReferral(testApp, w, { adults: 1, children: 0 }); // Single parcel: Beans 2
     const raised = await submitReferral(testApp, w, { adults: 1, children: 0 });
 
     const { id } = await generatePickList(testApp, token, w.sessionId, [
+      { referralId: plain.id, lines: [] },
       { referralId: raised.id, lines: [{ stockItemId: w.stockItems.Beans, quantity: 3 }] },
     ]);
     await reviewEveryParcel(testApp, token, id);

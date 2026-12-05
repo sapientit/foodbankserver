@@ -1141,9 +1141,13 @@ confirmed it creates nothing. Just call it when the picking screen opens and
 tell staff when `parcelsCreated` is non-zero: a previously printed list now
 needs printing again to include those households.
 
-Generation is all-or-nothing. If any household holding a place has no model
-parcel for its size, no new parcels are created; show the error and have an
-administrator complete the household grid before trying again.
+Generation is all-or-nothing **for the household grid**. If any household
+holding a place has no model parcel for its size, no new parcels are created;
+show the error and have an administrator complete the household grid before
+trying again. It is **not** all-or-nothing for preferences: a household you
+have not sent a `preferenceLines` entry for simply gets no parcel yet, while
+the rest of the session's households are created normally — see **5g**,
+breaking.
 
 The session pick-list response identifies each household by name and says
 whether it is a delivery, so the running screen can select a client and label
@@ -1153,9 +1157,12 @@ attendance accurately. It never carries the referral reason, address or phone.
 change a list that already exists. That is deliberate — a picker's sheet must
 not change while they are holding it.
 
-**The request body is optional.** It carries your preference lines (see **5g**)
-and the pick-list information you composed for each household (see **5i**),
-either, both or neither.
+**The request body is optional**, and carries your preference lines (see
+**5g**) and the pick-list information you composed for each household (see
+**5i**), either, both or neither. Optional at the top level only: once there
+is a body, or once any household on the session is due a parcel at all,
+`preferenceLines` needs an entry **per household**, `lines: []` included, or
+that household's parcel is simply not created this call.
 
 ### Editing
 
@@ -1301,9 +1308,16 @@ put the weight of the confirmation on the _session_ — that is the tap in this
 app that cannot be taken back.
 
 `POST /sessions/{sessionId}/confirm` closes the session, and refuses while anyone
-is still `pending`, returning `details.pendingPickNumbers` — show those numbers
-so the team lead knows who is missing. There is no override: everybody is marked
-one way or the other before the session closes.
+is unaccounted for. **Breaking: that is now two distinct lists, not one.**
+`details.pendingPickNumbers` is unchanged — a parcel that exists but has no
+outcome yet. `details.missingParcels` is new: referral ids holding a place
+that have **no parcel on the list at all**, which `POST
+/sessions/{sessionId}/pick-list` can now leave behind on purpose for a
+household whose preferences you have not yet sent (see **5g**, breaking).
+Show both — a pick number means nothing for a household with no parcel yet.
+Generating or reconciling with that household's `preferenceLines` entry
+included, then confirming again, clears it. There is no override: everybody
+is marked one way or the other before the session closes.
 
 ### Counting the stock without an account
 
@@ -2172,18 +2186,33 @@ never names**. `GET /referrals?sessionId=` gives you everything to evaluate
 against (`id`, `adults`, `children` and the whole `answers` map) before any
 pick list exists; there is no separate inputs endpoint and none is needed.
 
-What the server does with them:
+**Breaking: a referral with no entry in `preferenceLines` now gets no parcel
+at all, rather than one with no preferences.** Previously, omitting a referral
+was silently read as "it needs nothing" — the same as sending `lines: []` —
+and a household referred (or reviewed) after you had already computed the
+array for everyone else quietly got a parcel with the model's contents and
+none of its own preferences, with no way to add them afterwards, because a
+parcel's preferences are fixed the moment it is created, same as its
+contents. That is now refused: **send an entry for every household holding a
+place on the session, on every call, including `lines: []` for one that
+genuinely needs nothing.** A referral you leave out simply gets no parcel
+this time — reported in the new `referralsAwaitingPreferences` count on the
+response — and is picked up whole the next time you call with its entry
+included. Nothing else on the session is held up by it.
 
-- Merges them into the parcels **that call creates**, inside the same atomic
-  write. There is no second "apply" step and no applied flag.
+What the server does with an entry it does have:
+
+- Merges its lines into the parcel **that call creates**, inside the same
+  atomic write. There is no second "apply" step and no applied flag.
 - **A preference asks for _at least_ its quantity.** Where the model parcel
   already has the item, the higher of the two wins — so a preference can never
   cut a larger household's share, and an item that later joins a model parcel
   cannot silently double.
-- **Never touches an existing parcel.** Send the whole session's lines every
-  time you generate or reconcile; entries for households already picked come
-  back in `preferenceReferralsIgnored` rather than as an error. You do not have
-  to track which households you have already covered.
+- **Never touches an existing parcel.** Send the whole session's referrals
+  every time you generate or reconcile; entries for households already picked
+  come back in `preferenceReferralsIgnored` rather than as an error. You do
+  not have to track which households you have already covered — only which
+  ones you have evaluated.
 - An unknown `stockItemId` refuses **the whole request** with `422` and
   `details.unknownStockItemIds`, creating nothing. An item that exists but has
   been deactivated since you loaded the catalogue has its line dropped and
