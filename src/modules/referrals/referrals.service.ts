@@ -1003,6 +1003,19 @@ export function createReferralsService(deps: ReferralsServiceDeps) {
    * `authoriseReferrer` is the second accept button: accept this one *and* put
    * the referrer on the authorised list so the next one is not held up. It adds
    * the referrer's own address and never the domain — see `authoriseReferrer`.
+   *
+   * **Rejecting cancels any parcel already picked for this referral, in the
+   * same batch as the rejection.** A referral still holds its place while
+   * `pending_review` — generation gives it a parcel the same as any other
+   * household holding a place — so a referral can easily be rejected after a
+   * pick list already has it. `INITIAL_SPEC1.txt`, `#Reviewing a referral`: a
+   * rejected referral "never reaches a picking list", and leaving its parcel
+   * `pending` would say the opposite — a household still expected that the
+   * food bank has in fact turned away. `pickLists.buildCancelParcelsFor` is
+   * the same statement `cancel` rides in its own batch, for the same reason:
+   * D1 has no interactive transaction, so a separate write could land the
+   * rejection while leaving the parcel behind for nobody to notice. Accepting
+   * never touches a parcel — an active or reviewed referral is still coming.
    */
   async function review(
     referralId: string,
@@ -1020,12 +1033,29 @@ export function createReferralsService(deps: ReferralsServiceDeps) {
     }
 
     const now = clock.nowIso();
-    const updated = await repository.updateIfStatus(referralId, 'pending_review', {
+    const patch = {
       status: outcome,
       reviewComment: comment,
       reviewedByUserId: actor.userId,
       updatedAt: now,
-    });
+    };
+
+    // The parcel cancel rides in the same batch as the referral update, not
+    // after it: D1 has no interactive transaction, so a separate write could
+    // land the rejection while leaving a `pending` parcel for nobody to
+    // notice — the exact bug this exists to close. The audit insert stays
+    // its own write below, conditioned on the update having matched, so a
+    // lost race still produces exactly one decision on the trail; batching it
+    // here would record a decision for the side that lost.
+    const updated =
+      outcome === 'rejected'
+        ? (
+            await db.batch([
+              repository.buildReviewReferralIfPending(referralId, patch),
+              pickLists.buildCancelParcelsFor(referralId, now),
+            ])
+          )[0][0]
+        : await repository.updateIfStatus(referralId, 'pending_review', patch);
 
     if (updated === undefined) {
       // Nothing matched: there is no such referral, or it is no longer

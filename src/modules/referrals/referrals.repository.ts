@@ -671,6 +671,19 @@ export function createReferralsRepository(db: Database) {
         .returning();
     },
 
+    /**
+     * `updateIfStatus`'s condition, unexecuted so `review` can run it in the
+     * same batch as the parcel cancel a rejection carries — see
+     * `PickListsRepository.buildCancelParcelsFor`.
+     */
+    buildReviewReferralIfPending(id: string, patch: Patch<NewReferral>) {
+      return db
+        .update(referrals)
+        .set(patch)
+        .where(and(eq(referrals.id, id), eq(referrals.status, 'pending_review')))
+        .returning();
+    },
+
     buildAudit(value: NewAuditEvent) {
       return db.insert(auditEvents).values(value);
     },

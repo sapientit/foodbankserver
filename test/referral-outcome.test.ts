@@ -11,7 +11,7 @@ import { recurringSessions, sessions } from '../src/db/schema/sessions.ts';
 import { stockItems, stockLedger } from '../src/db/schema/stock.ts';
 import { refreshTokens, users } from '../src/db/schema/users.ts';
 import { authHeaders, buildTestApp, devLogin, type TestApp } from './helpers/app.ts';
-import { submitReferral } from './helpers/referral-fixtures.ts';
+import { submitReferral, UNKNOWN_REFERRER } from './helpers/referral-fixtures.ts';
 import {
   generatePickList,
   readPickList,
@@ -153,6 +153,31 @@ describe('what became of the household', () => {
 
     // Confirms the parcel really did settle to `cancelled`, not `pending` or
     // deleted — otherwise this test would pass for the wrong reason.
+    const [parcel] = await db.select().from(parcels).where(eq(parcels.referralId, id));
+    expect(parcel?.attendance).toBe('cancelled');
+  });
+
+  it('rejecting a referral cancels the parcel already generated for it, rather than leaving it pending', async () => {
+    const { testApp, token, world: w } = await world();
+    // Only an unauthorised referrer lands on `pending_review` — and a referral
+    // waiting to be reviewed still holds its place, so generation gives it a
+    // parcel the same as any other household holding one.
+    const { id } = await submitReferral(testApp, w, UNKNOWN_REFERRER);
+    await generatePickList(testApp, token, w.sessionId);
+
+    const rejected = await testApp.request(`/api/v1/referrals/${id}/reject`, {
+      method: 'POST',
+      headers: authHeaders(token),
+    });
+    expect(rejected.status).toBe(200);
+
+    const { body } = await getReferral(testApp, token, id);
+    expect(body.status).toBe('rejected');
+
+    // `INITIAL_SPEC1.txt`, `#Reviewing a referral`: a rejected referral "never
+    // reaches a picking list", so the parcel generated while it was still
+    // pending review must not be left `pending` — that would say the opposite,
+    // a household still expected that the food bank has in fact turned away.
     const [parcel] = await db.select().from(parcels).where(eq(parcels.referralId, id));
     expect(parcel?.attendance).toBe('cancelled');
   });
