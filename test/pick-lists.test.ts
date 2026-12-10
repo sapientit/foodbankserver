@@ -693,6 +693,24 @@ describe('the printed sheet', () => {
     expect(rows[0]?.lines.map((line) => line.name)).toEqual(['Pasta', 'Cereal', 'Beans']);
   });
 
+  it('sorts shelf labels byte by byte, as SQLite does, not by locale', async () => {
+    const { testApp, token, world: w } = await world();
+    await submitReferral(testApp, w, { adults: 2, children: 3 });
+    const { id } = await generatePickList(testApp, token, w.sessionId);
+
+    // Byte order puts every capital before any lower case and reads "A10"
+    // before "B2": Beans, Cereal, Pasta. A locale-aware sort would say Pasta
+    // (a1), Beans (A10), Cereal (B2). The shelf sort moved from SQL into
+    // TypeScript, so this pins it to what the label-as-typed sort always was.
+    const shelves = { Pasta: 'a1', Beans: 'A10', Cereal: 'B2' } as const;
+    for (const [name, shelfNumber] of Object.entries(shelves)) {
+      await db.update(stockItems).set({ shelfNumber }).where(eq(stockItems.name, name));
+    }
+
+    const { parcels: rows } = await readPickList(testApp, token, id);
+    expect(rows[0]?.lines.map((line) => line.name)).toEqual(['Beans', 'Cereal', 'Pasta']);
+  });
+
   it('never carries the reason for referral', async () => {
     const { testApp, token, world: w } = await world();
     await submitReferral(testApp, w, { adults: 2, children: 3 });

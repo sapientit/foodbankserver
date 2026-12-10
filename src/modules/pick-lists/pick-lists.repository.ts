@@ -60,7 +60,8 @@ export function createPickListsRepository(db: Database) {
 
     /**
      * Every parcel with its lines and the stock item behind each, **in two
-     * queries** rather than one per parcel.
+     * round trips** (the parcels, then one batch of lines and stock items)
+     * rather than one query per parcel.
      *
      * This is what the picking screen and the print payload both read. At 25
      * parcels a per-parcel query would be 25+ on a plan that allows 50.
@@ -71,23 +72,47 @@ export function createPickListsRepository(db: Database) {
       const parcelRows = await this.listParcels(pickListId);
       if (parcelRows.length === 0) return [];
 
-      const lineRows = await db
-        .select({ line: parcelLines, item: stockItems })
-        .from(parcelLines)
-        .innerJoin(stockItems, eq(stockItems.id, parcelLines.stockItemId))
-        .where(
-          inArray(
-            parcelLines.parcelId,
-            parcelRows.map((row) => row.id),
+      // Lines and stock items are read apart and paired here, not joined.
+      // D1 bills rows read, and the join looked each line's item up by its
+      // text id: index entry, then table row, three reads a line in all. On
+      // a 26-parcel list that was 3,526 rows against 1,331 this way — the
+      // catalogue is a few hundred items at most, read once.
+      const [lineRows, itemRows] = await db.batch([
+        db
+          .select()
+          .from(parcelLines)
+          .where(
+            inArray(
+              parcelLines.parcelId,
+              parcelRows.map((row) => row.id),
+            ),
           ),
-        )
-        .orderBy(asc(stockItems.shelfNumber));
+        db.select().from(stockItems),
+      ]);
+
+      const itemsById = new Map(itemRows.map((item) => [item.id, item]));
+      const paired: (ParcelLine & { item: StockItem })[] = [];
+      for (const line of lineRows) {
+        const item = itemsById.get(line.stockItemId);
+        // The foreign key makes this unreachable; skipping matches what the
+        // inner join did.
+        if (item !== undefined) paired.push({ ...line, item });
+      }
+      // SQLite's BINARY collation: code-unit order, so "A10" before "B2" and
+      // every capital before any lower case. Not localeCompare.
+      paired.sort((a, b) =>
+        a.item.shelfNumber < b.item.shelfNumber
+          ? -1
+          : a.item.shelfNumber > b.item.shelfNumber
+            ? 1
+            : 0,
+      );
 
       const byParcel = new Map<string, (ParcelLine & { item: StockItem })[]>();
-      for (const row of lineRows) {
-        const existing = byParcel.get(row.line.parcelId) ?? [];
-        existing.push({ ...row.line, item: row.item });
-        byParcel.set(row.line.parcelId, existing);
+      for (const row of paired) {
+        const existing = byParcel.get(row.parcelId) ?? [];
+        existing.push(row);
+        byParcel.set(row.parcelId, existing);
       }
 
       return parcelRows.map((parcel) => ({
